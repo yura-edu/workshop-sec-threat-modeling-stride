@@ -1,0 +1,164 @@
+name: Grader
+
+on:
+  push:
+    branches-ignore:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # ── Métrica: document_completeness ────────────────────────────────────
+      - name: Check threat model document completeness
+        id: doc_completeness
+        run: |
+          DOC="docs/threat-model.md"
+
+          if [ ! -f "$DOC" ]; then
+            echo "score=0.0" >> "$GITHUB_OUTPUT"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ docs/threat-model.md not found — create it from the template"
+            exit 0
+          fi
+
+          FOUND=0
+          TOTAL=7
+
+          grep -qiE "alcance|scope" "$DOC"               && FOUND=$((FOUND+1)) && echo "✅ Section: Alcance"         || echo "❌ Missing: Alcance"
+          grep -qiE "DFD|data flow" "$DOC"               && FOUND=$((FOUND+1)) && echo "✅ Section: DFD"             || echo "❌ Missing: DFD"
+          grep -qiE "trust boundar|límites de confianza" "$DOC" && FOUND=$((FOUND+1)) && echo "✅ Section: Trust Boundaries" || echo "❌ Missing: Trust Boundaries"
+          grep -qiE "amenaza|threat" "$DOC"              && FOUND=$((FOUND+1)) && echo "✅ Section: Amenazas"         || echo "❌ Missing: Amenazas"
+          grep -qiE "STRIDE" "$DOC"                      && FOUND=$((FOUND+1)) && echo "✅ Section: STRIDE"           || echo "❌ Missing: STRIDE"
+          grep -qiE "scoring|DREAD|CVSS" "$DOC"          && FOUND=$((FOUND+1)) && echo "✅ Section: Scoring/DREAD"   || echo "❌ Missing: Scoring"
+          grep -qiE "mitigaci|mitigation" "$DOC"         && FOUND=$((FOUND+1)) && echo "✅ Section: Mitigaciones"    || echo "❌ Missing: Mitigaciones"
+
+          SCORE=$(node -e "console.log(($FOUND/$TOTAL).toFixed(2))")
+          echo "score=$SCORE" >> "$GITHUB_OUTPUT"
+
+          if node -e "process.exit($FOUND/$TOTAL >= 0.8 ? 0 : 1)"; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "✅ Document completeness: $FOUND/$TOTAL sections present"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ Document completeness: $FOUND/$TOTAL sections — need ≥ 6"
+          fi
+
+      # ── Métrica: stride_threats_count ─────────────────────────────────────
+      - name: Check STRIDE threats coverage
+        id: stride_threats
+        run: |
+          DOC="docs/threat-model.md"
+
+          if [ ! -f "$DOC" ]; then
+            echo "score=0" >> "$GITHUB_OUTPUT"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ docs/threat-model.md not found"
+            exit 0
+          fi
+
+          FOUND=0
+
+          grep -qiE "spoofing|suplantaci" "$DOC"                         && FOUND=$((FOUND+1)) && echo "✅ S — Spoofing"                  || echo "❌ Missing: Spoofing"
+          grep -qiE "tampering|manipulaci" "$DOC"                        && FOUND=$((FOUND+1)) && echo "✅ T — Tampering"                 || echo "❌ Missing: Tampering"
+          grep -qiE "repudiation|repudio" "$DOC"                         && FOUND=$((FOUND+1)) && echo "✅ R — Repudiation"               || echo "❌ Missing: Repudiation"
+          grep -qiE "information disclosure|divulgaci|exposici" "$DOC"   && FOUND=$((FOUND+1)) && echo "✅ I — Information Disclosure"    || echo "❌ Missing: Information Disclosure"
+          grep -qiE "denial.of.service|denegaci|DoS\b" "$DOC"            && FOUND=$((FOUND+1)) && echo "✅ D — Denial of Service"         || echo "❌ Missing: Denial of Service"
+          grep -qiE "elevation.of.privilege|escalada.de.privil" "$DOC"   && FOUND=$((FOUND+1)) && echo "✅ E — Elevation of Privilege"    || echo "❌ Missing: Elevation of Privilege"
+
+          echo "score=$FOUND" >> "$GITHUB_OUTPUT"
+
+          if [ "$FOUND" -ge 6 ]; then
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "✅ All 6 STRIDE categories covered"
+          else
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ Only $FOUND/6 STRIDE categories found — need all 6"
+          fi
+
+      # ── Métrica: pr_description_quality ──────────────────────────────────
+      - name: Check PR description quality
+        id: pr_quality
+        if: github.event_name == 'pull_request'
+        run: |
+          BODY="${{ github.event.pull_request.body }}"
+          LENGTH=${#BODY}
+
+          echo "PR description length: $LENGTH characters"
+
+          if [ "$LENGTH" -ge 120 ]; then
+            echo "score=1.0" >> "$GITHUB_OUTPUT"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "✅ PR description: $LENGTH chars (need ≥ 120)"
+          elif [ "$LENGTH" -ge 60 ]; then
+            echo "score=0.6" >> "$GITHUB_OUTPUT"
+            echo "passed=true" >> "$GITHUB_OUTPUT"
+            echo "⚠️  PR description: $LENGTH chars — partial credit (need ≥ 120 for full)"
+          else
+            echo "score=0.0" >> "$GITHUB_OUTPUT"
+            echo "passed=false" >> "$GITHUB_OUTPUT"
+            echo "❌ PR description too short: $LENGTH chars — explain your threat modeling decisions (≥ 120 chars)"
+          fi
+
+      # ── Reporte final ──────────────────────────────────────────────────────
+      - name: Build grader report
+        run: |
+          PR_SCORE="${{ steps.pr_quality.outputs.score }}"
+          PR_PASSED="${{ steps.pr_quality.outputs.passed }}"
+          PR_UNAVAILABLE="true"
+
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            PR_UNAVAILABLE="false"
+            [ -z "$PR_SCORE" ]  && PR_SCORE="0.0"
+            [ -z "$PR_PASSED" ] && PR_PASSED="false"
+          else
+            PR_SCORE="null"
+            PR_PASSED="null"
+          fi
+
+          cat > grader-report.json << EOF
+          {
+            "schemaVersion": "1.0",
+            "templateSlug": "sec-threat-modeling-stride",
+            "runId": "${{ github.run_id }}",
+            "sha": "${{ github.sha }}",
+            "metrics": [
+              {
+                "metricKey": "document_completeness",
+                "score": ${{ steps.doc_completeness.outputs.score }},
+                "passed": ${{ steps.doc_completeness.outputs.passed }},
+                "unavailable": false
+              },
+              {
+                "metricKey": "stride_threats_count",
+                "score": ${{ steps.stride_threats.outputs.score }},
+                "passed": ${{ steps.stride_threats.outputs.passed }},
+                "unavailable": false
+              },
+              {
+                "metricKey": "pr_description_quality",
+                "score": $PR_SCORE,
+                "passed": $PR_PASSED,
+                "unavailable": $PR_UNAVAILABLE
+              }
+            ]
+          }
+          EOF
+          cat grader-report.json
+
+      - name: Upload grader report
+        uses: actions/upload-artifact@v4
+        with:
+          name: grader-report
+          path: grader-report.json
